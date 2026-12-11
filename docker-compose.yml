@@ -1,0 +1,148 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: vendista-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C.UTF-8"
+      LANG: C.UTF-8
+      POSTGRES_DB: vendista_support
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PGPASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d vendista_support"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: vendista-ollama
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "11434:11434"
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_NUM_PARALLEL: "2"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  ollama-pull:
+    image: ollama/ollama:latest
+    container_name: vendista-ollama-pull
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      "OLLAMA_HOST=http://ollama:11434 ollama pull ${OLLAMA_MODEL:-llama3.1:8b-instruct} &&
+       echo 'Model pulled'"
+    restart: "no"
+
+  embed-service:
+    build:
+      context: ./embed-service
+      dockerfile: Dockerfile
+    container_name: vendista-embed
+    restart: unless-stopped
+    environment:
+      EMBED_MODEL: sentence-transformers/all-MiniLM-L6-v2
+      WORKERS: "2"
+    ports:
+      - "8001:8001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  support-api:
+    build:
+      context: ./support-api
+      dockerfile: Dockerfile
+    container_name: vendista-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+      embed-service:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: "http://+:5000"
+      ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=vendista_support;Username=postgres;Password=${PGPASSWORD}"
+      Ollama__BaseUrl: "http://ollama:11434"
+      Ollama__Model: "${OLLAMA_MODEL:-llama3.1:8b-instruct}"
+      Embed__BaseUrl: "http://embed-service:8001"
+      Vendista__ApiBaseUrl: "${VENDISTA_API_BASE_URL}"
+      Vendista__ApiToken: "${VENDISTA_API_TOKEN}"
+    ports:
+      - "5000:5000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  etl:
+    build:
+      context: ./etl
+      dockerfile: Dockerfile
+    container_name: vendista-etl
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      embed-service:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: vendista_support
+      PGUSER: postgres
+      PGPASSWORD: ${PGPASSWORD}
+      EMBED_URL: "http://embed-service:8001"
+      VENDISTA_API_BASE_URL: "${VENDISTA_API_BASE_URL}"
+      VENDISTA_API_TOKEN: "${VENDISTA_API_TOKEN}"
+      WIKIJS_URL: "${WIKIJS_URL}"
+      WIKIJS_TOKEN: "${WIKIJS_TOKEN}"
+      WIKI_SOURCES: "/app/wiki_sources.txt"
+    volumes:
+      - ./etl/wiki_sources.txt:/app/wiki_sources.txt:ro
+      - ./artifacts:/app/artifacts
+    profiles: ["etl"]   # запуск вручную: docker compose --profile etl run --rm etl
+
+  nginx:
+    image: nginx:alpine
+    container_name: vendista-nginx
+    restart: unless-stopped
+    depends_on:
+      - support-api
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+      - ./ui:/usr/share/nginx/html:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  pgdata:
+  ollama_models:

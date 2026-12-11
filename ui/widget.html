@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Vendista Support — помощник оператора</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #fff; --border: #d9dde3;
+    --text: #1c2330; --muted: #6b7280; --accent: #2563eb;
+    --user: #e8f0fe; --system: #f1f5f9; --ok: #16a34a; --warn: #dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f141b; --panel: #161d27; --border: #2a3441;
+      --text: #e6e9ef; --muted: #94a3b8; --accent: #3b82f6;
+      --user: #1e3a5f; --system: #1a2330; --ok: #22c55e; --warn: #ef4444;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg); color: var(--text); margin: 0;
+    display: flex; justify-content: center; padding: 16px;
+  }
+  .app { width: 100%; max-width: 880px; display: flex; flex-direction: column; gap: 12px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  header h1 { font-size: 18px; margin: 0; }
+  .badge { font-size: 12px; color: var(--muted); }
+  .topic-row { display: flex; gap: 8px; align-items: center; }
+  select {
+    flex: 1; padding: 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel); color: var(--text);
+  }
+  .chat {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px; height: 60vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  }
+  .msg { padding: 10px 12px; border-radius: 10px; max-width: 90%; white-space: pre-wrap; line-height: 1.45; }
+  .msg.user { background: var(--user); align-self: flex-end; }
+  .msg.system { background: var(--system); align-self: flex-start; border: 1px solid var(--border); }
+  .msg .meta { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .msg .sources { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .msg .sources a { color: var(--accent); text-decoration: none; }
+  .msg .clarify { color: var(--warn); font-size: 12px; margin-top: 6px; }
+  .msg .actions { display: flex; gap: 6px; margin-top: 8px; }
+  .msg .actions button {
+    font-size: 12px; padding: 4px 10px; border-radius: 6px;
+    border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer;
+  }
+  .msg .actions button:hover { border-color: var(--accent); color: var(--accent); }
+  .msg .actions button.ok:hover { border-color: var(--ok); color: var(--ok); }
+  .msg .actions button.warn:hover { border-color: var(--warn); color: var(--warn); }
+  .composer { display: flex; gap: 8px; }
+  textarea {
+    flex: 1; resize: vertical; min-height: 56px; max-height: 200px; padding: 10px;
+    border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    font-family: inherit;
+  }
+  button.send {
+    padding: 0 18px; border-radius: 8px; border: none; background: var(--accent); color: #fff;
+    font-weight: 600; cursor: pointer;
+  }
+  button.send:disabled { opacity: .5; cursor: default; }
+  .typing { color: var(--muted); font-size: 12px; }
+  .empty { color: var(--muted); text-align: center; margin: auto; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Помощник техподдержки Vendista</h1>
+    <span class="badge" id="counter">вопросов: 0</span>
+  </header>
+
+  <div class="topic-row">
+    <select id="topic">
+      <option value="">— без темы —</option>
+      <option value="1">Техническая поддержка</option>
+      <option value="2">Прочие</option>
+      <option value="3">Проблема с сотовой связью</option>
+      <option value="4">Настройка автоматов</option>
+      <option value="5">Дополнительные ТИДы</option>
+      <option value="6">Заведение ТИДов</option>
+      <option value="7">Перенос Терминалов</option>
+    </select>
+  </div>
+
+  <div class="chat" id="chat">
+    <div class="empty" id="empty">Задайте вопрос — система найдёт ответ в wiki и предложит подсказку.</div>
+  </div>
+
+  <div class="composer">
+    <textarea id="q" placeholder="Введите вопрос пользователя… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
+    <button class="send" id="send">Спросить</button>
+  </div>
+  <div class="typing" id="typing" style="display:none">Система думает… (первый запрос может занять до 90 секунд)</div>
+</div>
+
+<script>
+const API = "/api/support";
+const chat = document.getElementById("chat");
+const empty = document.getElementById("empty");
+const qEl = document.getElementById("q");
+const topicEl = document.getElementById("topic");
+const sendBtn = document.getElementById("send");
+const typing = document.getElementById("typing");
+const counter = document.getElementById("counter");
+
+let history = [];
+let counterVal = 0;
+
+function escapeHtml(s) {
+  return (s || "").replace(/[&<>"']/g, c => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"
+  }[c]));
+}
+
+function addUserMsg(text) {
+  if (empty) empty.remove();
+  const div = document.createElement("div");
+  div.className = "msg user";
+  div.textContent = text;
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function addSystemMsg({ suggestion, clarificationNeeded, clarificationText, sources }) {
+  const div = document.createElement("div");
+  div.className = "msg system";
+
+  const body = document.createElement("div");
+  body.textContent = suggestion || "(пустой ответ)";
+  div.appendChild(body);
+
+  if (clarificationNeeded && clarificationText) {
+    const c = document.createElement("div");
+    c.className = "clarify";
+    c.textContent = "Уточнить: " + clarificationText;
+    div.appendChild(c);
+  }
+
+  if (sources && sources.length) {
+    const src = document.createElement("div");
+    src.className = "sources";
+    src.innerHTML = "Источники: " + sources
+      .map(u => `<a href="${escapeHtml(u)}" target="_blank" rel="noopener">${escapeHtml(u)}</a>`)
+      .join(" · ");
+    div.appendChild(src);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const btnOk = document.createElement("button");
+  btnOk.className = "ok"; btnOk.textContent = "Принять";
+  const btnWarn = document.createElement("button");
+  btnWarn.className = "warn"; btnWarn.textContent = "Отклонить / эталон";
+  const btnUnknown = document.createElement("button");
+  btnUnknown.textContent = "Неизвестно";
+  actions.append(btnOk, btnWarn, btnUnknown);
+  div.appendChild(actions);
+
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = new Date().toLocaleTimeString();
+  div.appendChild(meta);
+
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+
+  const ticketId = Date.now(); // для rate; в реальном портале — id тикета
+  btnOk.onclick = () => rate(ticketId, suggestion, true, false, null);
+  btnUnknown.onclick = () => rate(ticketId, suggestion, false, true, null);
+  btnWarn.onclick = () => {
+    const ref = prompt("Как надо было ответить? (эталон)");
+    if (ref && ref.trim()) rate(ticketId, suggestion, false, false, ref.trim());
+  };
+}
+
+async function rate(ticketId, suggestion, correct, unknown, referenceAnswer) {
+  try {
+    await fetch(`${API}/rate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticketId, suggestion, correct, unknown, referenceAnswer })
+    });
+    alert("Оценка сохранена");
+  } catch (e) {
+    alert("Не удалось сохранить оценку: " + e.message);
+  }
+}
+
+async function ask() {
+  const text = qEl.value.trim();
+  if (!text) return;
+  const topicId = topicEl.value ? Number(topicEl.value) : null;
+
+  addUserMsg(text);
+  history.push({ role: "user", content: text });
+  qEl.value = "";
+  sendBtn.disabled = true;
+  typing.style.display = "block";
+
+  try {
+    const r = await fetch(`${API}/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: text, topicId })
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const data = await r.json();
+    addSystemMsg(data);
+    history.push({ role: "system", content: data.suggestion });
+    counterVal++;
+    counter.textContent = "вопросов: " + counterVal;
+  } catch (e) {
+    const err = document.createElement("div");
+    err.className = "msg system";
+    err.textContent = "Ошибка: " + e.message;
+    chat.appendChild(err);
+  } finally {
+    typing.style.display = "none";
+    sendBtn.disabled = false;
+    qEl.focus();
+  }
+}
+
+sendBtn.onclick = ask;
+qEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    ask();
+  }
+});
+</script>
+</body>
+</html>
