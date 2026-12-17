@@ -11,6 +11,6 @@ ETL + RAG система помощи техподдержке Vendista.
 ## API
 - GET  /health
 - POST /api/support/ask          {question, topicId}
-- GET  /api/support/suggestion?ticketId=...   (когда подключЄн API тикетов)
+- GET  /api/support/suggestion?ticketId=...   (когда подключен API тикетов)
 - POST /api/support/rate
 - GET  /api/wiki/stats
