@@ -1,6 +1,6 @@
 ETL + RAG система помощи техподдержке Vendista.
 
-## Ѕыстрый старт (только wiki)
+## Быстрый старт (только wiki)
 1. cp .env.example .env; задать PGPASSWORD
 2. make up
 3. make pull-model
